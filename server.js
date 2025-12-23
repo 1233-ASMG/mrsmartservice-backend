@@ -39,9 +39,9 @@ function resolveFrontBase() {
 function getBackUrls() {
   const base = resolveFrontBase();
   return {
-    success: `${base}/carrito.html`,
-    failure: `${base}/carrito.html`,
-    pending: `${base}/carrito.html`,
+    success: `${base}/postpago.html`,
+    failure: `${base}/postpago.html`,
+    pending: `${base}/postpago.html`,
   };
 }
 
@@ -698,13 +698,18 @@ app.post('/api/payments/create', async (req, res) => {
     const { items = [], shipping = null } = req.body;
     if (!items.length) return res.status(400).json({ error: 'no_items' });
 
-    // Normalizar items
+    // Normalizar items (acepta product_id, id, productId)
     const norm = items.map((i) => {
-      const hasPid = i.product_id !== undefined && i.product_id !== null;
+      const rawPid =
+        i.product_id ?? i.productId ?? i.productID ?? i.id ?? i.product ?? null;
+
+      const pidNum = rawPid === null || rawPid === undefined ? null : Number(rawPid);
+      const hasPid = pidNum !== null && Number.isFinite(pidNum);
+
       return {
-        product_id: hasPid ? Number(i.product_id) : null,
-        title: String(i.title || 'Producto'),
-        unit_price: Number(i.unit_price || 0),
+        product_id: hasPid ? pidNum : null,
+        title: String(i.title || i.name || 'Producto'),
+        unit_price: Number(i.unit_price || i.price || 0),
         quantity: Number(i.quantity || 1),
         currency_id: (i.currency_id || 'COP').toUpperCase(),
       };
@@ -825,12 +830,31 @@ app.post('/api/payments/create', async (req, res) => {
       .trim();
     const publicBase = (process.env.PUBLIC_API_URL || (host ? `${proto}://${host}` : '')).replace(/\/$/, '');
 
-    // Total que registra la orden (solo productos)
-    const total = norm.reduce(
-      (a, b) => a + b.unit_price * b.quantity,
-      0
-    );
+    // Subtotal (solo productos) y total final (incluye domicilio si aplica)
+    const subtotal = norm.reduce((a, b) => a + b.unit_price * b.quantity, 0);
+    const total = subtotal + (shippingCost > 0 ? shippingCost : 0);
 
+    // Items para Mercado Pago (productos + domicilio si aplica)
+    const mpItems = [
+      ...norm.map((i) => ({
+        id: i.product_id !== null ? String(i.product_id) : 'EXTRA',
+        title: i.title,
+        unit_price: i.unit_price,
+        quantity: i.quantity,
+        currency_id: i.currency_id,
+      })),
+      ...(shippingCost > 0
+        ? [
+            {
+              id: 'SHIPPING',
+              title: 'Domicilio',
+              unit_price: shippingCost,
+              quantity: 1,
+              currency_id: 'COP',
+            },
+          ]
+        : []),
+    ];
     // ===== Guardar orden + items =====
     const client = await pool.connect();
     let orderId;
@@ -848,13 +872,14 @@ app.post('/api/payments/create', async (req, res) => {
            domicilio_ciudad,
            domicilio_telefono,
            domicilio_nota,
+           domicilio_costo,
            fecha_domicilio,
            estado_domicilio
          )
          VALUES(
            'initiated',
            $1,
-           $2,$3,$4,$5,$6,$7,$8,$9,$10
+           $2,$3,$4,$5,$6,$7,$8,$9,$10,$11
          )
          RETURNING order_id`,
         [
@@ -866,6 +891,7 @@ app.post('/api/payments/create', async (req, res) => {
           domCiudad,
           domTelefono,
           domNota,
+          shippingCost,
           fechaDom,
           estadoDom,
         ]
@@ -873,6 +899,9 @@ app.post('/api/payments/create', async (req, res) => {
       orderId = orderRes.rows[0].order_id;
 
       for (const item of norm) {
+        // Solo persistimos productos (product_id numérico). Los extras (ej. domicilio) van en orders.domicilio_costo
+        if (item.product_id === null) continue;
+
         await client.query(
           `INSERT INTO order_items(order_id, product_id, quantity, unit_price)
            VALUES($1,$2,$3,$4)`,
@@ -891,13 +920,7 @@ app.post('/api/payments/create', async (req, res) => {
 
     // ===== Preferencia de Mercado Pago =====
     const body = {
-      items: norm.map((i) => ({
-        id: i.product_id !== null ? String(i.product_id) : 'EXTRA',
-        title: i.title,
-        unit_price: i.unit_price,
-        quantity: i.quantity,
-        currency_id: i.currency_id,
-      })),
+      items: mpItems,
       external_reference: String(orderId),
       notification_url: publicBase ? `${publicBase}/api/payments/webhook` : undefined,
       binary_mode: true,
@@ -1076,7 +1099,7 @@ app.post('/api/payments/confirm', async (req, res) => {
 
     // Armar link de factura imprimible (público con token)
     const token = createInvoiceToken(orderId);
-    const front = process.env.FRONT_URL || '';
+    const front = resolveFrontBase();
     const invoice_url = front ? `${front.replace(/\/$/, '')}/factura.html?order_id=${orderId}&token=${token}` : null;
 
     return res.json({ ok: true, order_id: orderId, payment_id: paymentId, status: result.status, invoice_url });
@@ -1118,7 +1141,7 @@ app.get('/api/invoices/:orderId', async (req, res) => {
       return res.status(401).json({ error: 'unauthorized' });
     }
 
-    const { rows: orders } = await query(
+    const orders = await query(
       `SELECT
           order_id,
           COALESCE(domicilio_nombre, 'Cliente') AS customer_name,
@@ -1137,10 +1160,14 @@ app.get('/api/invoices/:orderId', async (req, res) => {
     );
     if (!orders.length) return res.status(404).json({ error: 'not_found' });
 
-    const { rows: items } = await query(
-      `SELECT oi.product_id, p.name, oi.quantity, oi.unit_price
+    const items = await query(
+      `SELECT 
+          oi.product_id,
+          COALESCE(p.name, CONCAT('Producto #', oi.product_id)) AS name,
+          oi.quantity,
+          oi.unit_price
        FROM order_items oi
-       JOIN products p ON p.product_id = oi.product_id
+       LEFT JOIN products p ON p.product_id = oi.product_id
        WHERE oi.order_id = $1
        ORDER BY oi.order_item_id ASC`,
       [orderId]
@@ -1149,7 +1176,8 @@ app.get('/api/invoices/:orderId', async (req, res) => {
     return res.json({
       company: {
         name: 'MR SmartService',
-        phone: '+57 301 419 0633',
+        nit: '1121904526',
+        phone: '3014190633',
         email: 'yesfri@hotmail.es',
       },
       order: orders[0],
@@ -1164,7 +1192,7 @@ app.get('/api/invoices/:orderId', async (req, res) => {
 
 /* =========================================
    REPORTES FINANCIEROS (MICROSERVICIO PYTHON)
-========================================= */
+========================================= 
 
 app.get('/api/reports/finanzas', requireAdmin, async (req, res) => {
   try {
@@ -1208,7 +1236,7 @@ app.get('/api/reports/finanzas', requireAdmin, async (req, res) => {
     console.error('/api/reports/finanzas proxy error:', err);
     res.status(500).json({ error: 'report_proxy_error' });
   }
-});
+});*/
 
 /* =========================================
    ORDERS (VENTAS / DOMICILIOS)
@@ -1237,11 +1265,11 @@ app.get('/api/orders', requireStaff, async (req, res) => {
 
     if (from) {
       args.push(from);
-      where.push(`created_at::date >= $${args.length}`);
+      where.push(`(created_at AT TIME ZONE 'America/Bogota')::date >= $${args.length}`);
     }
     if (to) {
       args.push(to);
-      where.push(`created_at::date <= $${args.length}`);
+      where.push(`(created_at AT TIME ZONE 'America/Bogota')::date <= $${args.length}`);
     }
 
     const sql = `
@@ -1282,86 +1310,96 @@ app.get('/api/orders', requireStaff, async (req, res) => {
 // Solo staff (ADMIN / DEV_ADMIN / STAFF)
 app.get('/api/stats/sales', requireStaff, async (req, res) => {
   try {
-    const range = req.query.range || 'month';
+    // --- RANGO + TIMEZONE (Colombia) ---
+const range = (req.query.range || 'month').toLowerCase();
+const tz = 'America/Bogota';
 
-    const totalsRows = await query(`
-      SELECT 
-        COUNT(*)::int                         AS orders_count,
-        COALESCE(SUM(total_amount), 0)::float AS total_amount
-      FROM orders
-      WHERE status = 'approved'
-    `);
+// start: desde cuándo contamos (para KPIs y para serie)
+let startSql = `now() - interval '29 days'`; // month por defecto
+let groupExpr = `(created_at AT TIME ZONE '${tz}')::date`;
+let limit = 30;
 
-    const totals = totalsRows[0] || { orders_count: 0, total_amount: 0 };
+if (range === 'day') {
+  startSql = `now() - interval '23 hours'`;
+  groupExpr = `date_trunc('hour', created_at AT TIME ZONE '${tz}')`;
+  limit = 24;
+} else if (range === 'week') {
+  startSql = `now() - interval '6 days'`;
+  groupExpr = `date_trunc('day', created_at AT TIME ZONE '${tz}')`;
+  limit = 7;
+} else if (range === 'year') {
+  startSql = `date_trunc('month', now() AT TIME ZONE '${tz}') - interval '11 months'`;
+  groupExpr = `date_trunc('month', created_at AT TIME ZONE '${tz}')`;
+  limit = 12;
+}
 
-    const globalRows = await query(`
-      SELECT
-        COUNT(*)::int AS total_orders,
-        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END)::int AS approved_orders
-      FROM orders WHERE status <> 'initiated'
-    `);
+// --- KPIs (ya con rango) ---
+const totalsRows = await query(`
+  SELECT 
+    COUNT(*)::int                         AS orders_count,
+    COALESCE(SUM(total_amount), 0)::float AS total_amount
+  FROM orders
+  WHERE status = 'approved'
+    AND created_at >= (${startSql})
+`);
 
-    const global = globalRows[0] || {
-      total_orders: 0,
-      approved_orders: 0,
-    };
+const totals = totalsRows[0] || { orders_count: 0, total_amount: 0 };
 
-    const ingresos = Number(totals.total_amount || 0);
-    const ordenes = Number(totals.orders_count || 0);
-    const ticket = ordenes > 0 ? Math.round(ingresos / ordenes) : 0;
-    const rate =
-      global.total_orders > 0
-        ? Math.round((global.approved_orders / global.total_orders) * 100)
-        : 0;
+const globalRows = await query(`
+  SELECT
+    COUNT(*)::int AS total_orders,
+    SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END)::int AS approved_orders
+  FROM orders
+  WHERE status <> 'initiated'
+    AND created_at >= (${startSql})
+`);
 
-    let groupExpr = 'date(created_at)';
-    let limit = 12;
+const global = globalRows[0] || { total_orders: 0, approved_orders: 0 };
+
+const ingresos = Number(totals.total_amount || 0);
+const ordenes = Number(totals.orders_count || 0);
+const ticket = ordenes > 0 ? Math.round(ingresos / ordenes) : 0;
+const rate = global.total_orders > 0 ? Math.round((global.approved_orders / global.total_orders) * 100) : 0;
+
+// --- SERIE (últimos N, orden correcto) ---
+const seriesRows = await query(
+  `
+  SELECT
+    ${groupExpr} AS bucket,
+    SUM(total_amount)::float AS total_amount
+  FROM orders
+  WHERE status = 'approved'
+    AND created_at >= (${startSql})
+  GROUP BY bucket
+  ORDER BY bucket DESC
+  LIMIT $1
+  `,
+  [limit]
+);
+
+// lo devolvemos en orden cronológico
+const series = seriesRows
+  .slice()
+  .reverse()
+  .map((row) => {
+    const d = new Date(row.bucket);
+    let label = '';
 
     if (range === 'day') {
-      groupExpr = "date_trunc('hour', created_at)";
-      limit = 24;
+      label = d.getHours().toString().padStart(2, '0') + 'h';
     } else if (range === 'week') {
-      groupExpr = "date_trunc('day', created_at)";
-      limit = 7;
+      label = d.toLocaleDateString('es-CO', { weekday: 'short' });
     } else if (range === 'year') {
-      groupExpr = "date_trunc('month', created_at)";
-      limit = 12;
+      label = d.toLocaleDateString('es-CO', { month: 'short' });
+    } else {
+      label = d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short' });
     }
 
-    const seriesRows = await query(
-      `
-      SELECT
-        ${groupExpr} AS bucket,
-        SUM(total_amount)::float AS total_amount
-      FROM orders
-      WHERE status = 'approved'
-      GROUP BY bucket
-      ORDER BY bucket
-      LIMIT $1
-      `,
-      [limit]
-    );
+    return { label, value: Number(row.total_amount || 0) };
+  });
 
-    const series = seriesRows.map((row) => {
-      const d = new Date(row.bucket);
-      let label = '';
+// y mantienes tu res.json(...) igual
 
-      if (range === 'day') {
-        label = d.getHours().toString().padStart(2, '0') + 'h';
-      } else if (range === 'week') {
-        label = d.toLocaleDateString('es-CO', { weekday: 'short' });
-      } else {
-        label = d.toLocaleDateString('es-CO', {
-          day: '2-digit',
-          month: 'short',
-        });
-      }
-
-      return {
-        label,
-        value: Number(row.total_amount || 0),
-      };
-    });
 
     res.json({
       ingresos,

@@ -37,8 +37,7 @@ async function bootstrap() {
 
   const allowedOrigins = [
     toOrigin(process.env.FRONT_URL),
-    'https://mrsmartservice-decad.web.app',
-    'https://mrsmartservice-decad.firebaseapp.com',
+    'https://mrsmartservice-front-next.vercel.app',
     'http://localhost:3000',
     'http://127.0.0.1:3000',
     'http://localhost:5500',
@@ -59,10 +58,6 @@ async function bootstrap() {
   });
 
   const expressApp = app.getHttpAdapter().getInstance();
-
-  // Cloud Run / reverse proxies: required so req.protocol honors X-Forwarded-Proto.
-  // This avoids generating http:// URLs when the browser is on https:// (mixed content).
-  expressApp.set('trust proxy', 1);
 
   // Límite para JSON (compat con el legacy)
   expressApp.use(express.json({ limit: '1mb' }));

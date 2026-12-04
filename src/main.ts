@@ -91,11 +91,39 @@ async function bootstrap() {
 
   const expressApp = app.getHttpAdapter().getInstance();
 
+  // Detrás de Cloud Run hay 1 proxy. Con esto req.ip usa la IP que añadió ESE
+  // proxy y no lo que el cliente escriba en X-Forwarded-For (rate limit).
+  expressApp.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
+  expressApp.disable('x-powered-by');
+
+  // Cabeceras de seguridad básicas (equivalente mínimo a helmet).
+  expressApp.use((_req: any, res: any, next: any) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
   // Límite para JSON (compat con el legacy)
   expressApp.use(express.json({ limit: '1mb' }));
 
   // Servir uploads locales
-  expressApp.use('/uploads', express.static('uploads'));
+  // CSP "sandbox" + nosniff: aunque se colara un archivo raro, el navegador no ejecuta scripts.
+  expressApp.use(
+    '/uploads',
+    express.static('uploads', {
+      dotfiles: 'deny',
+      index: false,
+      setHeaders: (res) => {
+        res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; sandbox");
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    }),
+  );
 
 
 

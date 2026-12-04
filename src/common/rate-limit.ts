@@ -3,9 +3,17 @@
  * públicas; no sustituye un WAF en un producto con mucho tráfico.
  */
 const buckets = new Map<string, { count: number; resetAt: number }>();
+const MAX_KEYS = 50_000;
+
+function sweep(now: number) {
+  for (const [k, v] of buckets) {
+    if (now >= v.resetAt) buckets.delete(k);
+  }
+}
 
 export function allowAttempt(key: string, max: number, windowMs: number): boolean {
   const now = Date.now();
+  if (buckets.size > MAX_KEYS) sweep(now);
   const cur = buckets.get(key);
   if (!cur || now >= cur.resetAt) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -16,7 +24,12 @@ export function allowAttempt(key: string, max: number, windowMs: number): boolea
   return true;
 }
 
-export function clientKey(req: { ip?: string; headers?: any; socket?: { remoteAddress?: string } }): string {
-  const forwarded = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
-  return forwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+/**
+ * IP del cliente para el rate limit.
+ * NO se lee X-Forwarded-For a mano: cualquiera puede inventar esa cabecera.
+ * Express calcula req.ip respetando "trust proxy" (configurado en main.ts con
+ * TRUST_PROXY_HOPS), así solo cuentan los saltos de proxies propios (Cloud Run).
+ */
+export function clientKey(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }

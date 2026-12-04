@@ -26,7 +26,8 @@ export class BootstrapService implements OnApplicationBootstrap {
    */
   private async seedPanelUsersIfNeeded() {
     const allowSeed =
-      process.env.NODE_ENV !== 'production' && envFlag('SEED_DEFAULT_USERS', true);
+      // Opt-in explícito: si falta NODE_ENV no se crean usuarios con claves conocidas.
+      process.env.NODE_ENV !== 'production' && envFlag('SEED_DEFAULT_USERS', false);
     if (!allowSeed) return;
 
     const anyDb: any = this.db as any;

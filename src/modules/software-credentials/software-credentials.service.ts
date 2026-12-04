@@ -1,8 +1,14 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { SoftwareCredentialsRepository } from './software-credentials.repository.js';
+import nodemailer from 'nodemailer';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import { verifyInvoiceToken } from '../invoices/invoice-token.js';
+
+function smtpReady() {
+  return !!process.env.SMTP_HOST && !!process.env.SMTP_USER && !!process.env.SMTP_PASS;
+}
 
 function randomString(len: number) {
   return crypto.randomBytes(Math.ceil(len * 0.75)).toString('base64url').slice(0, len);
@@ -168,9 +174,36 @@ export class SoftwareCredentialsService {
     });
     if (!cred || cred.orderId !== orderId) throw new BadRequestException({ error: 'credential_not_found' });
 
+    // Pedido + correo NO bastan: los números de pedido son secuenciales y el
+    // correo puede ser conocido. Se exige además el token firmado de la factura
+    // (solo lo recibe quien hizo la compra). Sin token, la clave nueva se envía
+    // al correo del pedido y no se devuelve en la respuesta.
+    const invoiceToken = String(body?.token ?? body?.invoice_token ?? '').trim();
+    const hasValidToken = !!invoiceToken && verifyInvoiceToken(orderId, invoiceToken);
+    if (!hasValidToken && !smtpReady()) {
+      throw new ForbiddenException({ error: 'invoice_token_required' });
+    }
+
     const password = `${randomString(4)}-${randomString(4)}`;
     const passwordHash = await bcrypt.hash(password, 10);
     await this.repo.updatePassword({ credentialId, passwordHash });
+
+    if (!hasValidToken) {
+      const to = order.buyerEmail || order.payerEmail;
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: false,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      });
+      await transporter.sendMail({
+        from: `"MR SmartService" <${process.env.SMTP_USER}>`,
+        to: String(to),
+        subject: `Nueva clave de tu software - pedido #${orderId}`,
+        text: `Usuario: ${cred.username}\nClave nueva: ${password}\n\nSi no pediste este cambio, responde a este correo.`,
+      });
+      return { ok: true, order_id: orderId, credential_id: credentialId, sent_by_email: true };
+    }
 
     return {
       ok: true,

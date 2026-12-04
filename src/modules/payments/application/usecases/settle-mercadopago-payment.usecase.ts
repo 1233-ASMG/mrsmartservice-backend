@@ -39,12 +39,27 @@ export class SettleMercadoPagoPaymentUseCase {
     const currency = String(data?.currency_id || '').toUpperCase();
     const externalRef = String(data?.external_reference || '').trim();
 
-    const order = await this.findOrder({
-      paymentId: id,
-      externalRef,
-      hintOrderId,
-    });
+    const order = await this.findOrder({ paymentId: id, externalRef });
     if (!order) return { ok: false, reason: 'order_not_found' };
+
+    // El order_id que manda el navegador solo sirve como comprobación: si no
+    // coincide con la orden a la que MP asoció el pago, se rechaza.
+    if (hintOrderId && Number.isFinite(hintOrderId) && hintOrderId !== order.orderId) {
+      return { ok: false, reason: 'order_mismatch' };
+    }
+
+    // Un pago de MP solo puede liquidar UNA orden.
+    const usedElsewhere = await this.prisma.order.findFirst({
+      where: { paymentId: id, NOT: { orderId: order.orderId } },
+      select: { orderId: true },
+    });
+    if (usedElsewhere) return { ok: false, reason: 'payment_already_used' };
+
+    // Una orden ya pagada con otro pago no se reasigna (sí se permite reintentar
+    // tras un pago rechazado: ese caso no está APPROVED).
+    if (String(order.status || '').toUpperCase() === 'APPROVED' && order.paymentId && order.paymentId !== id) {
+      return { ok: false, order_id: order.orderId, status: order.status, reason: 'order_has_other_payment' };
+    }
 
     const expected = Number(order.totalAmount);
     if (!Number.isFinite(paidAmount) || !amountsMatch(expected, paidAmount)) {
@@ -67,8 +82,9 @@ export class SettleMercadoPagoPaymentUseCase {
     }
 
     if (!alreadyApproved) {
-      await this.prisma.order.update({
-        where: { orderId: order.orderId },
+      // Condición en el WHERE: si dos peticiones llegan a la vez, solo una gana.
+      const res = await this.prisma.order.updateMany({
+        where: { orderId: order.orderId, NOT: { status: 'APPROVED' } },
         data: {
           paymentId: id,
           paymentStatus: 'APPROVED',
@@ -76,6 +92,7 @@ export class SettleMercadoPagoPaymentUseCase {
           approved_at: new Date(),
         },
       });
+      if (res.count === 0) return { ok: true, order_id: order.orderId, status: 'APPROVED' };
       this.notifyAdmin(order.orderId).catch((err) => {
         console.error('Error enviando notificación de venta:', err);
       });
@@ -84,20 +101,18 @@ export class SettleMercadoPagoPaymentUseCase {
     return { ok: true, order_id: order.orderId, status: 'APPROVED' };
   }
 
-  private async findOrder(opts: { paymentId: string; externalRef: string; hintOrderId?: number | null }) {
-    if (opts.hintOrderId && Number.isFinite(opts.hintOrderId) && opts.hintOrderId! > 0) {
-      const byHint = await this.prisma.order.findUnique({ where: { orderId: opts.hintOrderId } });
-      if (byHint) return byHint;
-    }
-
-    if (opts.paymentId) {
-      const byPay = await this.prisma.order.findFirst({ where: { paymentId: opts.paymentId } });
-      if (byPay) return byPay;
-    }
-
+  /**
+   * La orden se busca por lo que dice Mercado Pago (external_reference, que el
+   * backend fijó al crear la preferencia), NUNCA por lo que diga el cliente.
+   */
+  private async findOrder(opts: { paymentId: string; externalRef: string }) {
     const refNum = Number(opts.externalRef);
-    if (Number.isFinite(refNum) && refNum > 0) {
+    if (Number.isInteger(refNum) && refNum > 0) {
       return this.prisma.order.findUnique({ where: { orderId: refNum } });
+    }
+    // Pagos antiguos sin external_reference: solo si ya estaban ligados a ese payment_id.
+    if (opts.paymentId) {
+      return this.prisma.order.findFirst({ where: { paymentId: opts.paymentId } });
     }
     return null;
   }

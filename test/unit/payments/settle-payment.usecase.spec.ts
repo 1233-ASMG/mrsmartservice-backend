@@ -27,6 +27,7 @@ describe('SettleMercadoPagoPaymentUseCase', () => {
         findUnique: async () => ({ orderId: 1, totalAmount: 5000, status: 'PENDING', paymentId: null }),
         findFirst: async () => null,
         update: async () => ({}),
+        updateMany: async () => ({ count: 1 }),
       },
     };
     const mp: any = {
@@ -85,7 +86,8 @@ describe('SettleMercadoPagoPaymentUseCase', () => {
     const prisma: any = {
       order: {
         findUnique: async () => null,
-        findFirst: async () => ({ orderId: 4, totalAmount: 5000, status: 'APPROVED', paymentId: 'pay1' }),
+        findFirst: async ({ where }: any) =>
+          where?.NOT ? null : { orderId: 4, totalAmount: 5000, status: 'APPROVED', paymentId: 'pay1' },
         update: async () => ({}),
       },
     };
@@ -100,6 +102,50 @@ describe('SettleMercadoPagoPaymentUseCase', () => {
     expect(out.status).toBe('APPROVED');
   });
 
+  // --- Regresiones de seguridad ---
+
+  it('ignores the client order_id: one MP payment cannot approve another order', async () => {
+    // El pago real es de la orden 1 (external_reference = 1). El atacante manda order_id = 2.
+    const prisma: any = {
+      order: {
+        findUnique: async ({ where }: any) => ({ orderId: where.orderId, totalAmount: 5000, status: 'PENDING', paymentId: null }),
+        findFirst: async () => null,
+        updateMany: async () => {
+          throw new Error('no debe aprobar');
+        },
+      },
+    };
+    const mp: any = {
+      payment: () => ({
+        get: async () => ({ status: 'approved', transaction_amount: 5000, currency_id: 'COP', external_reference: '1' }),
+      }),
+    };
+    const uc = new SettleMercadoPagoPaymentUseCase(prisma, mp);
+    const out = await uc.execute('pay1', 2);
+    expect(out.ok).toBe(false);
+    expect(out.reason).toBe('order_mismatch');
+  });
+
+  it('rejects a payment already used by another order', async () => {
+    const prisma: any = {
+      order: {
+        findUnique: async () => ({ orderId: 1, totalAmount: 5000, status: 'PENDING', paymentId: null }),
+        findFirst: async () => ({ orderId: 99 }),
+        updateMany: async () => {
+          throw new Error('no debe aprobar');
+        },
+      },
+    };
+    const mp: any = {
+      payment: () => ({
+        get: async () => ({ status: 'approved', transaction_amount: 5000, currency_id: 'COP', external_reference: '1' }),
+      }),
+    };
+    const uc = new SettleMercadoPagoPaymentUseCase(prisma, mp);
+    const out = await uc.execute('pay1');
+    expect(out.reason).toBe('payment_already_used');
+  });
+
   it('resolves order by external_reference and skips email without SMTP', async () => {
     process.env.ADMIN_EMAIL = 'owner@example.com';
     const prisma: any = {
@@ -108,6 +154,7 @@ describe('SettleMercadoPagoPaymentUseCase', () => {
           where?.orderId === 8 ? { orderId: 8, totalAmount: 2000, status: 'PENDING', paymentId: null } : null,
         findFirst: async () => null,
         update: async () => ({}),
+        updateMany: async () => ({ count: 1 }),
       },
     };
     const mp: any = {
@@ -147,9 +194,20 @@ describe('HandleWebhookUseCase', () => {
     expect(out).toEqual({ ok: true });
   });
 
-  it('settles a payment notification', async () => {
+  it('rejects unsigned notifications when no secret is configured', async () => {
     process.env.MP_ACCESS_TOKEN = 'tok';
     delete process.env.MP_WEBHOOK_SECRET;
+    const settle: any = { execute: async () => ({ ok: true }) };
+    const uc = new HandleWebhookUseCase(settle);
+    await expect(
+      uc.execute({ query: { topic: 'payment', id: '55' }, body: {}, headers: {} } as any),
+    ).rejects.toThrow();
+  });
+
+  it('settles a payment notification (unsigned allowed only in local tests)', async () => {
+    process.env.MP_ACCESS_TOKEN = 'tok';
+    delete process.env.MP_WEBHOOK_SECRET;
+    process.env.MP_WEBHOOK_ALLOW_UNSIGNED = 'true';
     let calledWith: string | null = null;
     const settle: any = {
       execute: async (id: string) => {
@@ -161,5 +219,6 @@ describe('HandleWebhookUseCase', () => {
     const out = await uc.execute({ query: { topic: 'payment', id: '55' }, body: {}, headers: {} } as any);
     expect(out).toEqual({ ok: true });
     expect(calledWith).toBe('55');
+    delete process.env.MP_WEBHOOK_ALLOW_UNSIGNED;
   });
 });

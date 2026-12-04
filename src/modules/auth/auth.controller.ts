@@ -37,28 +37,19 @@ export class AuthController {
     return this.loginUC.execute(dto.email, dto.password);
   }
 
-@Controller()
-export class AuthController {
-  constructor(
-    private readonly loginUC: LoginUseCase,
-    private readonly meUC: GetMeUseCase,
-    private readonly requestResetUC: RequestPasswordResetUseCase,
-    private readonly resetPasswordUC: ResetPasswordUseCase,
-    private readonly changePasswordUC: ChangePasswordUseCase,
-  ) {}
-
-  @Post('api/login')
-  login(@Body() dto: LoginDto) {
-    return this.loginUC.execute(dto.email, dto.password);
-  }
-
   @Post('api/auth/request-reset')
-  requestReset(@Body() dto: RequestResetDto) {
+  requestReset(@Body() dto: RequestResetDto, @Req() req: Request) {
+    if (!allowAttempt(`reset:${clientKey(req)}`, 5, 15 * 60 * 1000)) {
+      throw new HttpException({ error: 'too_many_attempts' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
     return this.requestResetUC.execute(dto.email);
   }
 
   @Post('api/auth/reset-password')
-  resetPassword(@Body() dto: ResetPasswordDto) {
+  resetPassword(@Body() dto: ResetPasswordDto, @Req() req: Request) {
+    if (!allowAttempt(`reset-pass:${clientKey(req)}`, 10, 15 * 60 * 1000)) {
+      throw new HttpException({ error: 'too_many_attempts' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
     return this.resetPasswordUC.execute(dto.token, dto.password);
   }
 

@@ -4,7 +4,16 @@ import { Inject, Injectable } from '@nestjs/common';
 import { AUTH_REPOSITORY, type AuthRepositoryPort } from '../../domain/auth-repository.port.js';
 import { resolveFrontBase } from '../utils/front-base.js';
 
-const ALLOWED_RESET_EMAILS = ['aaronmotta5@gmail.com', 'yesfri@hotmail.es'];
+/**
+ * Correos (además de ADMIN/DEV_ADMIN) que pueden recuperar contraseña.
+ * Se configuran por entorno para no dejar correos personales en el código.
+ */
+function allowedResetEmails(): string[] {
+  return String(process.env.RESET_ALLOWED_EMAILS || '')
+    .split(/[,;\s]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
 
 @Injectable()
 export class RequestPasswordResetUseCase {
@@ -18,7 +27,7 @@ export class RequestPasswordResetUseCase {
     if (!user) return { ok: true };
 
     const allowed =
-      ALLOWED_RESET_EMAILS.includes(normalizedEmail) ||
+      allowedResetEmails().includes(normalizedEmail) ||
       ['ADMIN', 'DEV_ADMIN'].includes(String(user.role || '').toUpperCase());
     if (!allowed) return { ok: true };
 
@@ -28,7 +37,6 @@ export class RequestPasswordResetUseCase {
     await this.repo.createPasswordReset(Number(user.userId), token, expiresAt);
 
     const resetUrl = `${resolveFrontBase()}/reset-password.html?token=${token}`;
-    const isDev = String(process.env.NODE_ENV || '').toLowerCase() !== 'production';
 
     const hasSMTP = !!process.env.SMTP_HOST && !!process.env.SMTP_USER && !!process.env.SMTP_PASS;
     if (hasSMTP) {
@@ -79,8 +87,14 @@ export class RequestPasswordResetUseCase {
           'X-Mailer': 'MR SmartService',
         },
       });
+    } else if (String(process.env.NODE_ENV || '').toLowerCase() === 'development') {
+      // Solo en desarrollo explícito y solo en la consola del servidor.
+      // Nunca se devuelve el enlace en la respuesta HTTP: quien lo pide no
+      // tiene por qué ser el dueño de la cuenta.
+      console.warn(`[reset] SMTP no configurado. Enlace de prueba: ${resetUrl}`);
     }
 
-    return { ok: true, resetUrl: isDev ? resetUrl : undefined };
+    // Misma respuesta exista o no la cuenta (no revela qué correos existen).
+    return { ok: true };
   }
 }

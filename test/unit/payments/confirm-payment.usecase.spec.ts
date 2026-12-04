@@ -26,11 +26,18 @@ describe('ConfirmPaymentUseCase', () => {
     await expect(uc.execute({ payment_id: 'pay1' }, {} as any)).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('creates a PENDING order for cash-on-delivery (no payment_id)', async () => {
+  it('creates a PENDING order for cash-on-delivery with the DB price (ignores client price)', async () => {
+    let savedTotal: any = null;
     const prisma: any = {
+      product: { findUnique: async () => ({ name: 'X', price: 50000, discountPercent: 0 }) },
       $transaction: async (fn: any) =>
         fn({
-          order: { create: async () => ({ orderId: 3 }) },
+          order: {
+            create: async ({ data }: any) => {
+              savedTotal = data.totalAmount;
+              return { orderId: 3 };
+            },
+          },
           orderItem: { createMany: async () => ({}) },
         }),
     };
@@ -45,5 +52,17 @@ describe('ConfirmPaymentUseCase', () => {
     );
     expect(out.status).toBe('PENDING');
     expect(out.order_id).toBe(3);
+    expect(Number(savedTotal)).toBe(50000);
+  });
+
+  it('rejects negative or fractional quantities on cash-on-delivery', async () => {
+    const prisma: any = { product: { findUnique: async () => ({ name: 'X', price: 50000 }) } };
+    const uc = new ConfirmPaymentUseCase(prisma, { execute: async () => ({ ok: true }) } as any);
+    await expect(
+      uc.execute({ items: [{ product_id: 1, unit_price: -1, quantity: -3 }] }, {} as any),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      uc.execute({ items: [{ product_id: 1, quantity: 0.5 }] }, {} as any),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

@@ -14,11 +14,19 @@ function parseSignatureHeader(raw: string) {
 /**
  * Valida x-signature de Mercado Pago (webhooks).
  * Documentación: id:{data.id};request-id:{x-request-id};ts:{ts};
- * Si no hay MP_WEBHOOK_SECRET, no podemos firmar: se sigue consultando el pago en la API.
+ * Sin MP_WEBHOOK_SECRET el webhook se RECHAZA (antes aceptaba cualquier petición).
+ * Solo para pruebas locales se puede permitir con MP_WEBHOOK_ALLOW_UNSIGNED=true.
+ * Aunque falle el webhook, el cobro se sigue confirmando al volver del checkout
+ * (/api/payments/confirm consulta el pago en la API de MP).
  */
 export function verifyMercadoPagoWebhookSignature(req: Request, paymentId: string): boolean {
   const secret = String(process.env.MP_WEBHOOK_SECRET || '').trim();
-  if (!secret) return true;
+  if (!secret) {
+    const allowUnsigned = String(process.env.MP_WEBHOOK_ALLOW_UNSIGNED || '').toLowerCase() === 'true';
+    if (allowUnsigned && process.env.NODE_ENV !== 'production') return true;
+    console.warn('[mp-webhook] MP_WEBHOOK_SECRET no configurado: webhook rechazado.');
+    return false;
+  }
 
   const xSignature = String(req.headers['x-signature'] || '');
   const xRequestId = String(req.headers['x-request-id'] || '');

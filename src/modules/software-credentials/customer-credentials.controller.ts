@@ -17,6 +17,10 @@ export class CustomerCredentialsController {
   @Post('regenerate')
   regenerate(@Body() body: any, @Req() req: Request) {
     this.guardRate(req);
+    const oid = String(body?.order_id ?? body?.orderId ?? '');
+    if (!allowAttempt(`customer-regen:${oid}`, 3, 60 * 60 * 1000)) {
+      throw new HttpException({ error: 'too_many_attempts' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
     return this.service.customerRegeneratePassword(body);
   }
 

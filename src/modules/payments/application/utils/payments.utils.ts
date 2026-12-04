@@ -82,7 +82,9 @@ export function normalizeItem(i: any) {
 
   const parsedId = Number(rawIdStr);
   const productId = isShipping ? 0 : (Number.isFinite(parsedId) ? parsedId : null);
-  const quantity = Math.max(1, Number(i?.quantity ?? 1));
+  const q = Number(i?.quantity ?? 1);
+  // NaN o decimales se rechazan después (priceCartFromDb); aquí solo se normaliza.
+  const quantity = Number.isFinite(q) ? Math.trunc(q) : NaN;
   const title = String(i?.title ?? i?.name ?? (isShipping ? 'Envío' : `Producto #${productId}`)).trim();
   const unit_price = safeNumber(i?.unit_price ?? i?.price);
   return { productId, quantity, title, unit_price, isShipping };

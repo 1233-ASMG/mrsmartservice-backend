@@ -9,9 +9,9 @@ describe('verifyMercadoPagoWebhookSignature', () => {
     else process.env.MP_WEBHOOK_SECRET = prev;
   });
 
-  it('allows the request when no secret is configured', () => {
+  it('rejects the request when no secret is configured', () => {
     delete process.env.MP_WEBHOOK_SECRET;
-    expect(verifyMercadoPagoWebhookSignature({ headers: {} } as any, '123')).toBe(true);
+    expect(verifyMercadoPagoWebhookSignature({ headers: {} } as any, '123')).toBe(false);
   });
 
   it('accepts a valid HMAC signature', () => {

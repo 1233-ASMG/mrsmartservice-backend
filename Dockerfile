@@ -1,5 +1,5 @@
 # ---------- Builder ----------
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 # Prisma en Alpine suele necesitar openssl
@@ -25,7 +25,7 @@ RUN npm prune --omit=dev
 
 
 # ---------- Runner ----------
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8080
@@ -39,7 +39,10 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
 
 # uploads no se debe copiar si está en .dockerignore; créala
-RUN mkdir -p /app/uploads
+RUN mkdir -p /app/uploads && chown -R node:node /app/uploads
+
+# No correr como root: si alguien explota el proceso, no es dueño del contenedor.
+USER node
 
 EXPOSE 8080
 CMD ["node","dist/main.js"]

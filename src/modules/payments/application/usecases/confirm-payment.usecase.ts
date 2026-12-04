@@ -3,7 +3,7 @@ import type { Request } from 'express';
 import { PrismaService } from '../../../../common/prisma/prisma.service.js';
 import { createInvoiceToken } from '../../../invoices/invoice-token.js';
 import { resolveFrontBase } from '../../../auth/application/utils/front-base.js';
-import { normalizeItem, roundMoney, safeNumber } from '../utils/payments.utils.js';
+import { priceCartFromDb } from '../utils/price-items.js';
 import { SettleMercadoPagoPaymentUseCase } from './settle-mercadopago-payment.usecase.js';
 
 function str(v: any): string | null {
@@ -41,23 +41,17 @@ export class ConfirmPaymentUseCase {
     }
 
     // Contraentrega / pedido sin pasarela: se registra PENDING. Nunca APPROVED desde el cliente.
+    // Los precios y el envío salen de la base de datos (priceCartFromDb), no del body.
     const itemsIn = Array.isArray(b.items) ? b.items : Array.isArray(b.cart) ? b.cart : [];
-    if (!itemsIn.length) throw new BadRequestException({ error: 'missing_items' });
+    const cart = await priceCartFromDb(this.prisma, itemsIn);
 
     const payer_email = String(b.email || b.payer_email || '').trim();
     const buyer = b.buyer || {};
     const factura = b.factura || {};
     const shipping = b.shipping || {};
-    const domicilio_costo = safeNumber(shipping?.shipping_cost ?? shipping?.domicilio_costo ?? 0);
-
-    const items = itemsIn.map((it: any) => {
-      const n = normalizeItem(it);
-      const unit = safeNumber(it.unit_price ?? it.price ?? n.unit_price);
-      return { productId: n.productId, quantity: n.quantity, unitPrice: unit, title: n.title };
-    });
-
-    const computedTotal = items.reduce((acc, it) => acc + Number(it.unitPrice) * Number(it.quantity), 0) + domicilio_costo;
-    const finalTotal = roundMoney(computedTotal);
+    const domicilio_costo = cart.shippingTotal;
+    const items = cart.items;
+    const finalTotal = cart.total;
 
     try {
       const created = await this.prisma.$transaction(async (tx) => {
@@ -86,10 +80,10 @@ export class ConfirmPaymentUseCase {
 
         await tx.orderItem.createMany({
           data: items
-            .filter((it) => it.productId && it.productId > 0)
+            .filter((it) => it.productId != null)
             .map((it) => ({
               orderId: o.orderId,
-              productId: it.productId,
+              productId: it.productId as number,
               quantity: it.quantity,
               unitPrice: String(it.unitPrice) as any,
               totalPrice: String(Number(it.unitPrice) * Number(it.quantity)) as any,

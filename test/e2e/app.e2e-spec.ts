@@ -82,6 +82,9 @@ describe('E2E', () => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_secret';
     process.env.MP_ACCESS_TOKEN = process.env.MP_ACCESS_TOKEN || 'MP_TEST_TOKEN';
     process.env.FRONT_URL = process.env.FRONT_URL || 'http://localhost:3000';
+    // Usuarios de panel de prueba (solo fuera de producción y con opt-in explícito).
+    process.env.SEED_DEFAULT_USERS = process.env.SEED_DEFAULT_USERS || 'true';
+    process.env.MP_WEBHOOK_SECRET = process.env.MP_WEBHOOK_SECRET || 'e2e_webhook_secret';
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -261,9 +264,25 @@ describe('E2E', () => {
     expect(confirm.body.order_id).toBe(orderId);
     expect(String(confirm.body.status).toUpperCase()).toBe('APPROVED');
 
+    // Webhook firmado como lo hace Mercado Pago (x-signature HMAC-SHA256).
+    const ts = String(Math.floor(Date.now() / 1000));
+    const requestId = 'req-e2e-1';
+    const v1 = crypto
+      .createHmac('sha256', String(process.env.MP_WEBHOOK_SECRET))
+      .update(`id:pay_mock_123;request-id:${requestId};ts:${ts};`)
+      .digest('hex');
+
+    // Sin firma se rechaza.
     await request(app.getHttpServer())
       .post('/api/payments/webhook')
       .query({ topic: 'payment', id: 'pay_mock_123' })
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .post('/api/payments/webhook')
+      .query({ topic: 'payment', id: 'pay_mock_123' })
+      .set('x-signature', `ts=${ts},v1=${v1}`)
+      .set('x-request-id', requestId)
       .expect(200);
 
     const detail = await request(app.getHttpServer())

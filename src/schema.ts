@@ -70,22 +70,7 @@ CREATE TABLE IF NOT EXISTS softwares (
   updated_at                 TIMESTAMP NOT NULL DEFAULT now()
 );
 
--- ================== SOFTWARE CREDENTIALS (USUARIO/CLAVE POR SOFTWARE) ==================
-CREATE TABLE IF NOT EXISTS software_credentials (
-  credential_id  SERIAL PRIMARY KEY,
-  software_id    INTEGER NOT NULL REFERENCES softwares(software_id) ON DELETE CASCADE,
-  order_id       INTEGER NULL REFERENCES orders(order_id) ON DELETE SET NULL,
-  username       TEXT NOT NULL,
-  password_hash  TEXT NOT NULL,
-  created_at     TIMESTAMP NOT NULL DEFAULT now()
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS software_credentials_software_username_key
-  ON software_credentials(software_id, username);
-CREATE INDEX IF NOT EXISTS software_credentials_software_id_idx
-  ON software_credentials(software_id);
-CREATE INDEX IF NOT EXISTS software_credentials_order_id_idx
-  ON software_credentials(order_id);
+-- software_credentials se crea más abajo, después de orders (tiene FK a orders).
 
 -- ================== LICENSES (POSTVENTA) ==================
 CREATE TABLE IF NOT EXISTS licenses (
@@ -210,6 +195,27 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS domicilio_nota TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS domicilio_costo NUMERIC(12,2) NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS fecha_domicilio TIMESTAMP;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS estado_domicilio TEXT;
+
+-- Columnas que usa prisma/schema.prisma y faltaban aquí (bases nuevas y CI).
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ(6);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier_mode TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_address TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_city TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_email TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_name TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_phone TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC(10,2) DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_name TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_notes TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_phone TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_type TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS discount_expires_at TIMESTAMP(6);
+ALTER TABLE products ADD COLUMN IF NOT EXISTS specs TEXT;
+ALTER TABLE softwares ADD COLUMN IF NOT EXISTS whatsapp_template TEXT;
+CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_products_active_category ON products(active, category);
+CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token);
 
 -- products/ads: compatibilidad
 ALTER TABLE products ADD COLUMN IF NOT EXISTS tech_sheet TEXT;

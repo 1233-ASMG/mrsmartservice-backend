@@ -29,6 +29,7 @@ jobs:
       JWT_SECRET: test_secret
       MP_ACCESS_TOKEN: MP_TEST_TOKEN
       FRONT_URL: http://localhost:3000
+      SEED_DEFAULT_USERS: 'true'
 
     steps:
       - name: Checkout

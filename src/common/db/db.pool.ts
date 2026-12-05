@@ -21,11 +21,28 @@ const envName = process.env.DB_NAME || process.env.DB_DATABASE || process.env.PG
 const envHost = process.env.DB_HOST || process.env.PGHOST;
 const envPort = Number(process.env.DB_PORT || process.env.PGPORT || 5432);
 
+/**
+ * SSL con DATABASE_URL: activo por defecto (nubes como Neon/Render lo exigen).
+ * Se desactiva si DB_SSL=false o si la base es local (localhost/127.0.0.1),
+ * que es el caso del Postgres de CI y de desarrollo.
+ */
+function useSslForUrl(url: string | undefined): boolean {
+  const flag = String(process.env.DB_SSL || '').trim().toLowerCase();
+  if (flag === 'false' || flag === '0') return false;
+  if (flag === 'true' || flag === '1') return true;
+  try {
+    const host = new URL(String(url)).hostname;
+    return !['localhost', '127.0.0.1', '::1'].includes(host);
+  } catch {
+    return true;
+  }
+}
+
 export const pool = new Pool(
   hasDatabaseUrl
     ? {
         connectionString: process.env.DATABASE_URL,
-        ssl: { rejectUnauthorized: false },
+        ssl: useSslForUrl(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false,
       }
     : hasCloudSqlSocket
     ? {
